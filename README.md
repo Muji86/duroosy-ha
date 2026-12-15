@@ -19,6 +19,26 @@ Adds your Duroosy lesson schedule as sensors in Home Assistant, so you can build
 | `sensor.duroosy_next_lesson_students` | Student name(s) for the next lesson |
 | `sensor.duroosy_next_lesson_minutes_until_start` | Minutes until next lesson starts |
 | `sensor.duroosy_today_schedule` | Number of lessons today; full schedule in attributes |
+| `binary_sensor.duroosy_lesson_in_progress` | `on` from a lesson's start until 10 minutes after it ends |
+
+The `next_lesson_*` sensors always mean the next lesson that has **not started yet**; they move on
+to the following lesson the moment one starts.
+
+A lesson stays in `sensor.duroosy_today_schedule`'s `lessons` attribute until 10 minutes after it
+ends. Each item has `lesson_title`, `start_time`, `end_time`, `duration_minutes`, `student_names`,
+`student_names_ar`, `minutes_until_start` (0 once started) and `in_progress` (`true` from start
+until end + 10 min).
+
+`binary_sensor.duroosy_lesson_in_progress` switches on and off at exactly those times by itself (it
+does not wait for the next poll). While on, its attributes are `lesson_title`, `student_names`,
+`student_names_ar`, `start_time`, `end_time`, `duration_minutes` and `on_until`; it always has
+`lesson_count` and `buffer_minutes`. If two lessons overlap, `student_names` lists everyone in a
+lesson. Started lessons are saved to Home Assistant storage, so a restart mid-lesson keeps them.
+
+The 10-minute buffer is `LESSON_END_BUFFER_MINUTES` in `custom_components/duroosy/const.py`.
+
+Example: keep a speaker quiet during lessons with the condition
+`{{ is_state('binary_sensor.duroosy_lesson_in_progress', 'off') }}`.
 
 ## Example Automation
 

@@ -1,13 +1,21 @@
 from __future__ import annotations
-from datetime import datetime, timezone
+from datetime import datetime
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .coordinator import DuroosyCoordinator
+from .entity import DuroosyEntity
+from .lessons import (
+    active_lessons,
+    describe_lesson,
+    is_in_progress,
+    lesson_start,
+    upcoming_lessons,
+)
 
 
 async def async_setup_entry(
@@ -25,27 +33,11 @@ async def async_setup_entry(
     ])
 
 
-def _next_lesson(coordinator: DuroosyCoordinator) -> dict | None:
-    lessons = (coordinator.data or {}).get("lessons", [])
-    now = datetime.now(timezone.utc)
-    upcoming = [
-        l for l in lessons
-        if datetime.fromisoformat(l["start_time"]).astimezone(timezone.utc) > now
-        and l.get("start_time")
-    ]
-    return upcoming[0] if upcoming else None
-
-
-class _DuroosyBaseSensor(CoordinatorEntity, SensorEntity):
-    _attr_has_entity_name = True
-
-    def __init__(self, coordinator: DuroosyCoordinator, unique_suffix: str) -> None:
-        super().__init__(coordinator)
-        self._attr_unique_id = f"duroosy_{unique_suffix}"
-
-    @property
-    def available(self) -> bool:
-        return self.coordinator.last_update_success and self.coordinator.data is not None
+class _DuroosyBaseSensor(DuroosyEntity, SensorEntity):
+    def _next_lesson(self) -> dict | None:
+        """The next lesson that has not started yet (in-progress ones are skipped)."""
+        upcoming = upcoming_lessons(self.lessons, dt_util.utcnow())
+        return upcoming[0] if upcoming else None
 
 
 class DuroosyNextLessonTitleSensor(_DuroosyBaseSensor):
@@ -57,12 +49,12 @@ class DuroosyNextLessonTitleSensor(_DuroosyBaseSensor):
 
     @property
     def native_value(self) -> str | None:
-        lesson = _next_lesson(self.coordinator)
+        lesson = self._next_lesson()
         return lesson.get("lesson_title") if lesson else None
 
     @property
     def extra_state_attributes(self) -> dict:
-        lesson = _next_lesson(self.coordinator)
+        lesson = self._next_lesson()
         if not lesson:
             return {}
         return {
@@ -84,16 +76,8 @@ class DuroosyNextLessonStartSensor(_DuroosyBaseSensor):
 
     @property
     def native_value(self) -> datetime | None:
-        lesson = _next_lesson(self.coordinator)
-        if not lesson:
-            return None
-        val = lesson.get("start_time")
-        if not val:
-            return None
-        try:
-            return datetime.fromisoformat(val.replace("Z", "+00:00"))
-        except ValueError:
-            return None
+        lesson = self._next_lesson()
+        return lesson_start(lesson) if lesson else None
 
 
 class DuroosyNextLessonStudentsSensor(_DuroosyBaseSensor):
@@ -105,7 +89,7 @@ class DuroosyNextLessonStudentsSensor(_DuroosyBaseSensor):
 
     @property
     def native_value(self) -> str | None:
-        lesson = _next_lesson(self.coordinator)
+        lesson = self._next_lesson()
         if not lesson:
             return None
         names = lesson.get("student_names", [])
@@ -122,39 +106,43 @@ class DuroosyNextLessonMinutesSensor(_DuroosyBaseSensor):
 
     @property
     def native_value(self) -> int | None:
-        lesson = _next_lesson(self.coordinator)
-        if not lesson:
+        lesson = self._next_lesson()
+        start = lesson_start(lesson) if lesson else None
+        if start is None:
             return None
-        val = lesson.get("start_time")
-        if not val:
-            return None
-        try:
-            start = datetime.fromisoformat(val.replace("Z", "+00:00"))
-            diff = (start - datetime.now(timezone.utc)).total_seconds() / 60
-            return max(0, round(diff))
-        except ValueError:
-            return None
+        diff = (start - dt_util.utcnow()).total_seconds() / 60
+        return max(0, round(diff))
 
 
 class DuroosyScheduleSensor(_DuroosyBaseSensor):
+    """Today's lessons. A lesson stays listed until it has ended plus the buffer."""
+
     _attr_name = "Duroosy Today Schedule"
     _attr_icon = "mdi:calendar-today"
 
     def __init__(self, coordinator: DuroosyCoordinator) -> None:
         super().__init__(coordinator, "today_schedule")
 
+    def _today_lessons(self, now: datetime) -> list[dict]:
+        today = now.date()
+        return [
+            l
+            for l in active_lessons(self.lessons, now, self.buffer_minutes)
+            if (s := lesson_start(l)) is not None
+            and (s.date() == today or is_in_progress(l, now, self.buffer_minutes))
+        ]
+
     @property
     def native_value(self) -> int:
-        lessons = (self.coordinator.data or {}).get("lessons", [])
-        today = datetime.now(timezone.utc).date().isoformat()
-        return sum(1 for l in lessons if l.get("start_time", "").startswith(today))
+        return len(self._today_lessons(dt_util.utcnow()))
 
     @property
     def extra_state_attributes(self) -> dict:
-        lessons = (self.coordinator.data or {}).get("lessons", [])
-        today = datetime.now(timezone.utc).date().isoformat()
-        today_lessons = [l for l in lessons if l.get("start_time", "").startswith(today)]
+        now = dt_util.utcnow()
         return {
-            "lessons": today_lessons,
+            "lessons": [
+                describe_lesson(l, now, self.buffer_minutes) for l in self._today_lessons(now)
+            ],
+            "buffer_minutes": self.buffer_minutes,
             "updated_at": (self.coordinator.data or {}).get("updated_at"),
         }
